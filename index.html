@@ -9,30 +9,33 @@
   </style>
 </head>
 <body>
-<canvas id="gameCanvas" width="800" height="600"></canvas>
+<canvas id="gameCanvas" width="1600" height="800"></canvas>
 <script>
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 
-const launchpad = { x: 400, y: 550 };
+const launchpad = { x: 800, y: 750 };
 
 const rocket = {
   x: launchpad.x, 
   y: launchpad.y,
-  angle: -Math.PI / 2, // Point upward
+  angle: -Math.PI / 2, 
   velocityX: 0,
   velocityY: 0,
-  thrust: 0.05,
-  rotationSpeed: 0.05,
+  thrust: 0.12, 
+  rotationSpeed: 0.08, 
   gravity: 0.02,
   width: 10,
   height: 20,
   launched: false,
-  exploded: false
+  exploded: false,
+  controlTime: 0, 
+  maxControlTime: 60, 
+  hasControl: true 
 };
 
-let fuel = 100;
-let gameState = 'playing'; // 'playing', 'landed', 'crashed'
+let fuel = 50;
+let gameState = 'playing'; 
 let score = 0;
 let rocketsUsed = 0;
 let explosionTimer = 0;
@@ -40,31 +43,61 @@ const keys = {};
 document.addEventListener('keydown', e => keys[e.code] = true);
 document.addEventListener('keyup', e => keys[e.code] = false);
 
-// Airplanes
 const airplanes = [];
 let airplaneSpawnTimer = 0;
 
-// Debris from destroyed airplanes
+const bombs = [];
+
 const debris = [];
 
-// Remove bullets array - no longer needed
+const smokeTrail = [];
 
-// Ground terrain
-const ground = [...Array(800).keys()].map(x => [x, 570 + 15 * Math.sin(x * 0.01)]);
+const ground = [...Array(1600).keys()].map(x => [x, 770 + 15 * Math.sin(x * 0.01)]);
 
 function checkCollision() {
-  // Don't check collision if rocket is not launched or already exploded
   if (!rocket.launched || rocket.exploded) return false;
   
   const x = Math.round(rocket.x);
-  if (x < 0 || x >= 800) return true;
+  if (x < 0 || x >= 1600) return true;
   
-  // Check if rocket hits ground (with some margin)
   const groundY = ground[x][1];
   if (rocket.y > groundY - 10) return true;
   
-  // Check if rocket goes too high (out of bounds)
   if (rocket.y < -50) return true;
+
+  for (let i = airplanes.length - 1; i >= 0; i--) {
+    const airplane = airplanes[i];
+    if (!airplane.hit) {
+      if (rocket.x < airplane.x + airplane.width &&
+          rocket.x + rocket.width > airplane.x &&
+          rocket.y < airplane.y + airplane.height &&
+          rocket.y + rocket.height > airplane.y) {
+        
+        airplane.hit = true;
+        score += 100; 
+        createAirplaneDebris(airplane);
+        airplanes.splice(i, 1); 
+        return true; 
+      }
+    }
+  }
+
+  for (let i = bombs.length - 1; i >= 0; i--) {
+    const bomb = bombs[i];
+    if (!bomb.exploded) {
+      if (rocket.x < bomb.x + bomb.width &&
+          rocket.x + rocket.width > bomb.x &&
+          rocket.y < bomb.y + bomb.height &&
+          rocket.y + rocket.height > bomb.y) {
+        
+        bomb.exploded = true;
+        bomb.explosionTimer = 15;
+        score += 25; 
+        createBombDebris(bomb);
+        return true; 
+      }
+    }
+  }
 
   return false;
 }
@@ -72,28 +105,40 @@ function checkCollision() {
 function spawnRocket() {
   rocket.x = launchpad.x;
   rocket.y = launchpad.y;
-  rocket.angle = -Math.PI / 2;
+  rocket.angle = -Math.PI / 2; 
   rocket.velocityX = 0;
   rocket.velocityY = 0;
   rocket.launched = false;
   rocket.exploded = false;
-  fuel = 100;
+  rocket.controlTime = 0;
+  rocket.hasControl = true;
+  fuel = 50;
   explosionTimer = 0;
-  // Don't increment rocketsUsed here - do it when launching
 }
 
 function spawnAirplane() {
   if (airplaneSpawnTimer <= 0) {
+    const spawnFromLeft = Math.random() < 0.5;
+    const startX = spawnFromLeft ? -100 : 1700;
+    const startY = 100 + Math.random() * 300; 
+    
+    const speed = 1.5 + Math.random() * 1.0; 
+    const velocityX = spawnFromLeft ? speed : -speed;
+    
     airplanes.push({
-      x: Math.random() < 0.5 ? -50 : 850, // Spawn from left or right
-      y: 50 + Math.random() * 200, // Random height in upper area
-      velocityX: Math.random() < 0.5 ? 2 : -2, // Move left or right
-      velocityY: (Math.random() - 0.5) * 0.5, // Slight vertical movement
-      width: 40,
+      x: startX,
+      y: startY,
+      velocityX: velocityX,
+      velocityY: 0, 
+      width: 30,
       height: 15,
-      hit: false
+      hit: false,
+      health: 1,
+      bombsDropped: 0, 
+      nextBombTimer: 8 + Math.random() * 120 
     });
-    airplaneSpawnTimer = 120 + Math.random() * 120; // 2-4 seconds
+    
+    airplaneSpawnTimer = 180 + Math.random() * 240; 
   }
   airplaneSpawnTimer--;
 }
@@ -101,41 +146,120 @@ function spawnAirplane() {
 function updateAirplanes() {
   for (let i = airplanes.length - 1; i >= 0; i--) {
     const airplane = airplanes[i];
+    
     airplane.x += airplane.velocityX;
     airplane.y += airplane.velocityY;
     
-    // Handle hit airplanes
-    if (airplane.hit) {
-      airplane.explosionTimer = airplane.explosionTimer || 15; // 15 frames of explosion
-      airplane.explosionTimer--;
-      
-      if (airplane.explosionTimer <= 0) {
-        // Create debris when explosion ends
-        createDebris(airplane);
-        airplanes.splice(i, 1);
-        continue;
+    if (airplane.bombsDropped < 3 && !airplane.hit) {
+      airplane.nextBombTimer--;
+      if (airplane.nextBombTimer <= 0) {
+        dropBomb(airplane);
+        airplane.bombsDropped++;
+        airplane.nextBombTimer = 90 + Math.random() * 120; 
       }
     }
     
-    // Remove airplanes that are off screen
-    if (airplane.x < -100 || airplane.x > 900 || airplane.y < -50 || airplane.y > 650) {
+    if (airplane.x < -150 || airplane.x > 1750 || airplane.y > 850) {
       airplanes.splice(i, 1);
     }
   }
 }
 
+function dropBomb(airplane) {
+  bombs.push({
+    x: airplane.x + airplane.width / 2,
+    y: airplane.y + airplane.height,
+    velocityX: airplane.velocityX * 0.3, 
+    velocityY: 1, 
+    width: 10,
+    height: 8,
+    gravity: 0.15,
+    exploded: false,
+    explosionTimer: 0
+  });
+}
+
+function updateBombs() {
+  for (let i = bombs.length - 1; i >= 0; i--) {
+    const bomb = bombs[i];
+    if (!bomb.exploded) {
+      bomb.velocityY += bomb.gravity;
+      bomb.x += bomb.velocityX;
+      bomb.y += bomb.velocityY;
+
+      const launchpadRadius = 30;
+      if (
+        bomb.y + bomb.height >= launchpad.y &&
+        bomb.x + bomb.width / 2 >= launchpad.x - launchpadRadius &&
+        bomb.x + bomb.width / 2 <= launchpad.x + launchpadRadius
+      ) {
+        bomb.exploded = true;
+        bomb.explosionTimer = 30;
+        score -= 200; 
+      }
+
+      const groundY = 770 + 15 * Math.sin(bomb.x * 0.01);
+      if (bomb.y >= groundY - 150 && !bomb.exploded) {
+        bomb.exploded = true;
+        bomb.explosionTimer = 20;
+        score -= 50; 
+        createBombDebris(bomb);
+      }
+    } else {
+      bomb.explosionTimer--;
+      if (bomb.explosionTimer <= 0) {
+        bombs.splice(i, 1);
+      }
+    }
+    if (bomb.x < -50 || bomb.x > 1650 || bomb.y > 850) {
+      bombs.splice(i, 1);
+    }
+  }
+}
+
+function createAirplaneDebris(airplane) {
+  const numPieces = 4 + Math.floor(Math.random() * 4);
+  
+  for (let i = 0; i < numPieces; i++) {
+    debris.push({
+      x: airplane.x + Math.random() * airplane.width,
+      y: airplane.y + Math.random() * airplane.height,
+      velocityX: (Math.random() - 0.5) * 4 + airplane.velocityX * 0.3,
+      velocityY: -2 - Math.random() * 3,
+      size: 2 + Math.random() * 4,
+      life: 300 + Math.random() * 200,
+      color: Math.random() < 0.5 ? 'gray' : 'darkblue'
+    });
+  }
+}
+
+function createMissileDebris(missile) {
+  const numPieces = 5 + Math.floor(Math.random() * 5);
+  
+  for (let i = 0; i < numPieces; i++) {
+    debris.push({
+      x: missile.x + Math.random() * missile.width,
+      y: missile.y + Math.random() * missile.height,
+      velocityX: (Math.random() - 0.5) * 6,
+      velocityY: -3 - Math.random() * 4,
+      size: 3 + Math.random() * 5,
+      life: 400 + Math.random() * 300,
+      color: Math.random() < 0.3 ? 'red' : (Math.random() < 0.5 ? 'gray' : 'darkblue')
+    });
+  }
+}
+
 function createDebris(airplane) {
-  // Create 3-5 pieces of debris
   const numPieces = 3 + Math.floor(Math.random() * 3);
   
   for (let i = 0; i < numPieces; i++) {
     debris.push({
       x: airplane.x + Math.random() * airplane.width,
       y: airplane.y + Math.random() * airplane.height,
-      velocityX: (Math.random() - 0.5) * 4, // Random horizontal velocity
-      velocityY: -2 - Math.random() * 3, // Initial upward velocity
+      velocityX: (Math.random() - 0.5) * 4,
+      velocityY: -2 - Math.random() * 3,
       size: 2 + Math.random() * 4,
-      life: 300 + Math.random() * 200, // 5-8 seconds at 60fps
+      life: 300 + Math.random() * 200,
       color: Math.random() < 0.5 ? 'gray' : 'darkblue'
     });
   }
@@ -145,31 +269,48 @@ function updateDebris() {
   for (let i = debris.length - 1; i >= 0; i--) {
     const piece = debris[i];
     
-    // Apply physics
-    piece.velocityY += 0.15; // Gravity
+    piece.velocityY += 0.15;
     piece.x += piece.velocityX;
     piece.y += piece.velocityY;
     
-    // Air resistance
     piece.velocityX *= 0.99;
     
-    // Check ground collision
     const x = Math.round(piece.x);
-    if (x >= 0 && x < 800) {
+    if (x >= 0 && x < 1600) {
       const groundY = ground[x][1];
       if (piece.y >= groundY) {
         piece.y = groundY;
         piece.velocityY = 0;
-        piece.velocityX *= 0.7; // Bounce and slow down
+        piece.velocityX *= 0.7;
       }
     }
     
-    // Decrease life
     piece.life--;
     
-    // Remove debris that's expired or off screen
-    if (piece.life <= 0 || piece.x < -50 || piece.x > 850) {
+    if (piece.life <= 0 || piece.x < -50 || piece.x > 1650) {
       debris.splice(i, 1);
+    }
+  }
+}
+
+function updateSmokeTrail() {
+  if (rocket.launched && !rocket.exploded) {
+    smokeTrail.push({
+      x: rocket.x - Math.cos(rocket.angle) * 15,
+      y: rocket.y - Math.sin(rocket.angle) * 15,
+      life: 30,
+      size: 3 + Math.random() * 2
+    });
+  }
+  
+  for (let i = smokeTrail.length - 1; i >= 0; i--) {
+    const smoke = smokeTrail[i];
+    smoke.life--;
+    smoke.size += 0.1;
+    smoke.y += 0.5;
+    
+    if (smoke.life <= 0) {
+      smokeTrail.splice(i, 1);
     }
   }
 }
@@ -177,9 +318,8 @@ function updateDebris() {
 function explodeRocket() {
   if (!rocket.exploded) {
     rocket.exploded = true;
-    explosionTimer = 30; // Explosion lasts 30 frames
+    explosionTimer = 15; 
     
-    // Check if any airplanes are within explosion radius
     const explosionRadius = 80;
     for (let i = airplanes.length - 1; i >= 0; i--) {
       const airplane = airplanes[i];
@@ -190,7 +330,72 @@ function explodeRocket() {
       
       if (distance <= explosionRadius && !airplane.hit) {
         airplane.hit = true;
-        score += 100;
+        score += 100; 
+        createAirplaneDebris(airplane);
+        airplanes.splice(i, 1); 
+      }
+    }
+    
+    for (let i = bombs.length - 1; i >= 0; i--) {
+      const bomb = bombs[i];
+      const distance = Math.sqrt(
+        Math.pow(bomb.x - rocket.x, 2) + 
+        Math.pow(bomb.y - rocket.y, 2)
+      );
+      
+      if (distance <= explosionRadius && !bomb.exploded) {
+        bomb.exploded = true;
+        bomb.explosionTimer = 15;
+        score += 25; 
+        createBombDebris(bomb);
+      }
+    }
+  }
+}
+
+function createBombDebris(bomb) {
+  const numPieces = 3 + Math.floor(Math.random() * 3);
+  
+  for (let i = 0; i < numPieces; i++) {
+    debris.push({
+      x: bomb.x + Math.random() * bomb.width,
+      y: bomb.y + Math.random() * bomb.height,
+      velocityX: (Math.random() - 0.5) * 4,
+      velocityY: -2 - Math.random() * 3,
+      size: 2 + Math.random() * 3,
+      life: 200 + Math.random() * 150,
+      color: Math.random() < 0.4 ? 'red' : 'orange'
+    });
+  }
+}
+
+function checkAutopilotExplosion() {
+  const proximityRadius = 60; 
+  
+  for (let airplane of airplanes) {
+    if (!airplane.hit) {
+      const distance = Math.sqrt(
+        Math.pow(airplane.x + airplane.width/2 - rocket.x, 2) + 
+        Math.pow(airplane.y + airplane.height/2 - rocket.y, 2)
+      );
+      
+      if (distance <= proximityRadius) {
+        explodeRocket();
+        return;
+      }
+    }
+  }
+  
+  for (let bomb of bombs) {
+    if (!bomb.exploded) {
+      const distance = Math.sqrt(
+        Math.pow(bomb.x - rocket.x, 2) + 
+        Math.pow(bomb.y - rocket.y, 2)
+      );
+      
+      if (distance <= proximityRadius) {
+        explodeRocket();
+        return;
       }
     }
   }
@@ -199,69 +404,78 @@ function explodeRocket() {
 function update() {
   if (gameState !== 'playing') return;
   
-  // Handle explosion timer
   if (rocket.exploded) {
     explosionTimer--;
     if (explosionTimer <= 0) {
-      spawnRocket();
+      spawnRocket(); 
     }
     spawnAirplane();
     updateAirplanes();
+    updateBombs();
+    updateSmokeTrail();
+    updateDebris();
     return;
   }
   
-  // Rocket controls only when not launched or when launched
   if (!rocket.launched) {
-    // Waiting for launch - can rotate rocket
     if (keys['ArrowLeft']) rocket.angle -= rocket.rotationSpeed;
     if (keys['ArrowRight']) rocket.angle += rocket.rotationSpeed;
     if (keys['ArrowUp']) {
       rocket.launched = true;
-      rocketsUsed++; // Count rocket when launched, not when respawned
-      // Give initial velocity based on angle
-      rocket.velocityX = Math.cos(rocket.angle) * 3;
-      rocket.velocityY = Math.sin(rocket.angle) * 3;
+      rocketsUsed++; 
+      rocket.velocityX = Math.cos(rocket.angle) * 5; 
+      rocket.velocityY = Math.sin(rocket.angle) * 5; 
     }
   } else {
-    // Rocket is flying - can still steer slightly and explode
-    if (keys['ArrowLeft'] && fuel > 0) {
+    if (rocket.hasControl) {
+      rocket.controlTime++;
+      if (rocket.controlTime >= rocket.maxControlTime) {
+        rocket.hasControl = false; 
+      }
+    }
+    
+    if (rocket.hasControl && keys['ArrowLeft'] && fuel > 0) {
       rocket.angle -= rocket.rotationSpeed * 0.5;
-      rocket.velocityX += Math.cos(rocket.angle - Math.PI/2) * 0.02;
-      rocket.velocityY += Math.sin(rocket.angle - Math.PI/2) * 0.02;
-      fuel -= 0.1;
+      rocket.velocityX += Math.cos(rocket.angle - Math.PI/2) * 0.04; 
+      rocket.velocityY += Math.sin(rocket.angle - Math.PI/2) * 0.04; 
+      fuel -= 0.3; 
     }
-    if (keys['ArrowRight'] && fuel > 0) {
+    if (rocket.hasControl && keys['ArrowRight'] && fuel > 0) {
       rocket.angle += rocket.rotationSpeed * 0.5;
-      rocket.velocityX += Math.cos(rocket.angle + Math.PI/2) * 0.02;
-      rocket.velocityY += Math.sin(rocket.angle + Math.PI/2) * 0.02;
-      fuel -= 0.1;
+      rocket.velocityX += Math.cos(rocket.angle + Math.PI/2) * 0.04; 
+      rocket.velocityY += Math.sin(rocket.angle + Math.PI/2) * 0.04; 
+      fuel -= 0.3; 
     }
-    if (keys['ArrowUp'] && fuel > 0) {
+    if (fuel > 0) {
       rocket.velocityX += Math.cos(rocket.angle) * rocket.thrust;
       rocket.velocityY += Math.sin(rocket.angle) * rocket.thrust;
-      fuel -= 0.2;
+      fuel -= 0.6;
+    }
+    
+    if (!rocket.hasControl) {
+      checkAutopilotExplosion();
     }
   }
   
-  // Explode rocket
   if (keys['Space'] && rocket.launched) {
     explodeRocket();
     keys['Space'] = false;
   }
 
-  // Apply physics only when launched
   if (rocket.launched) {
     rocket.velocityY += rocket.gravity;
     rocket.x += rocket.velocityX;
     rocket.y += rocket.velocityY;
     
-    // Apply some air resistance
     rocket.velocityX *= 0.995;
     rocket.velocityY *= 0.995;
   }
 
   spawnAirplane();
   updateAirplanes();
+  updateBombs();
+  updateSmokeTrail();
+  updateDebris();
 
   if (checkCollision()) {
     explodeRocket();
@@ -271,45 +485,117 @@ function update() {
 function drawGround() {
   ctx.fillStyle = 'green';
   ctx.beginPath();
-  ctx.moveTo(0, 600);
+  ctx.moveTo(0, 800);
   ground.forEach(([x, y]) => ctx.lineTo(x, y));
-  ctx.lineTo(800, 600);
+  ctx.lineTo(1600, 800);
   ctx.closePath();
   ctx.fill();
   
-  // Draw launchpad
+  drawBuildings();
+  
   ctx.fillStyle = 'gray';
   ctx.fillRect(launchpad.x - 20, launchpad.y, 40, 5);
   ctx.fillStyle = 'red';
   ctx.fillRect(launchpad.x - 15, launchpad.y + 5, 30, 3);
 }
 
+function drawBuildings() {
+  const leftMargin = 400;
+  const rightMargin = 400;
+  const leftBuildings = [
+    { x: leftMargin + 0, height: 80, color: '#666', windows: [1,1,0,1,0,1,1,0] },
+    { x: leftMargin + 40, height: 110, color: '#777', windows: [1,1,1,0,1,0,1,1] },
+    { x: leftMargin + 80, height: 120, color: '#888', windows: [1,0,1,1,1,0,1,1] },
+    { x: leftMargin + 120, height: 60, color: '#555', windows: [1,1,1,0,1,0,1,1] },
+    { x: leftMargin + 160, height: 140, color: '#666', windows: [1,0,1,1,0,1,1,1] },
+    { x: leftMargin + 200, height: 90, color: '#888', windows: [0,1,1,0,1,1,0,1] },
+    { x: leftMargin + 240, height: 110, color: '#777', windows: [1,1,0,1,0,1,1,0] },
+    { x: leftMargin + 280, height: 75, color: '#555', windows: [1,0,1,1,1,0,1,1] },
+    { x: leftMargin + 320, height: 100, color: '#666', windows: [1,1,0,1,0,1,1,0] }
+  ];
+  const rightBuildings = [
+   
+    { x: 800 + 40, height: 130, color: '#777', windows: [1,1,0,1,0,1,1,0] },
+    { x: 800 + 80, height: 70, color: '#555', windows: [0,1,1,1,0,1,1,0] },
+    { x: 800 + 120, height: 150, color: '#666', windows: [1,0,1,1,0,1,0,1] },
+    { x: 800 + 160, height: 85, color: '#888', windows: [1,1,0,1,1,0,1,0] },
+    { x: 800 + 200, height: 95, color: '#777', windows: [1,0,1,1,0,1,1,1] },
+    { x: 800 + 240, height: 115, color: '#666', windows: [0,1,1,0,1,0,1,1] },
+    { x: 800 + 280, height: 100, color: '#888', windows: [1,1,0,1,0,1,1,0] },
+    { x: 800 + 320, height: 120, color: '#777', windows: [1,0,1,1,1,0,1,1] },
+    { x: 800 + 360, height: 75, color: '#555', windows: [1,0,1,1,1,0,1,1] }
+  ];
+  
+  leftBuildings.forEach(building => {
+    const groundY = 770 + 15 * Math.sin(building.x * 0.01);
+    const buildingY = groundY - building.height;
+    
+    ctx.fillStyle = building.color;
+    ctx.fillRect(building.x, buildingY, 35, building.height);
+    
+    ctx.fillStyle = 'yellow';
+    let windowIndex = 0;
+    for (let j = 0; j < Math.floor(building.height / 15); j++) {
+      for (let i = 0; i < 3; i++) {
+        if (building.windows[windowIndex % building.windows.length]) {
+          ctx.fillRect(building.x + 3 + i * 10, buildingY + 8 + j * 15, 6, 8);
+        }
+        windowIndex++;
+      }
+    }
+  });
+  
+  rightBuildings.forEach(building => {
+    const groundY = 770 + 15 * Math.sin(building.x * 0.01);
+    const buildingY = groundY - building.height;
+    
+    ctx.fillStyle = building.color;
+    ctx.fillRect(building.x, buildingY, 35, building.height);
+    
+    ctx.fillStyle = 'yellow';
+    let windowIndex = 0;
+    for (let j = 0; j < Math.floor(building.height / 15); j++) {
+      for (let i = 0; i < 3; i++) {
+        if (building.windows[windowIndex % building.windows.length]) {
+          ctx.fillRect(building.x + 3 + i * 10, buildingY + 8 + j * 15, 6, 8);
+        }
+        windowIndex++;
+      }
+    }
+  });
+}
+
 function drawAirplanes() {
   airplanes.forEach(airplane => {
     if (airplane.hit) {
-      // Draw explosion effect
       ctx.fillStyle = 'red';
       ctx.fillRect(airplane.x - 5, airplane.y - 5, airplane.width + 10, airplane.height + 10);
       ctx.fillStyle = 'orange';
       ctx.fillRect(airplane.x, airplane.y, airplane.width, airplane.height);
     } else {
-      // Draw airplane
+      ctx.fillStyle = 'silver';
+      ctx.fillRect(airplane.x, airplane.y + 5, airplane.width, airplane.height - 10);
+      
+      ctx.fillStyle = 'darkgray';
+      ctx.fillRect(airplane.x + 8, airplane.y, airplane.width - 16, airplane.height);
+      
       ctx.fillStyle = 'blue';
-      ctx.fillRect(airplane.x, airplane.y + 5, airplane.width, 5);
-      ctx.fillRect(airplane.x + 15, airplane.y, 10, airplane.height);
-      // Wings
-      ctx.fillRect(airplane.x + 10, airplane.y + 7, 20, 1);
+      const cockpitX = airplane.velocityX > 0 ? airplane.x + airplane.width - 8 : airplane.x;
+      ctx.fillRect(cockpitX, airplane.y + 4, 8, airplane.height - 8);
     }
   });
 }
 
-function drawBullets() {
-  // No longer needed - rockets don't shoot bullets
+function drawSmokeTrail() {
+  smokeTrail.forEach(smoke => {
+    const alpha = smoke.life / 30;
+    ctx.fillStyle = `rgba(150, 150, 150, ${alpha * 0.5})`;
+    ctx.fillRect(smoke.x - smoke.size/2, smoke.y - smoke.size/2, smoke.size, smoke.size);
+  });
 }
 
 function drawRocket() {
   if (rocket.exploded) {
-    // Draw explosion
     const size = 30 - explosionTimer;
     ctx.fillStyle = `rgba(255, ${255 - explosionTimer * 8}, 0, ${explosionTimer / 30})`;
     ctx.fillRect(rocket.x - size, rocket.y - size, size * 2, size * 2);
@@ -320,24 +606,31 @@ function drawRocket() {
     ctx.translate(rocket.x, rocket.y);
     ctx.rotate(rocket.angle);
     ctx.fillStyle = 'white';
+    ctx.fillRect(-18, -3, 36, 6);
     ctx.beginPath();
-    ctx.moveTo(10, 0);
-    ctx.lineTo(-10, -7);
-    ctx.lineTo(-10, 7);
+    ctx.moveTo(26, 0);
+    ctx.lineTo(18, -7);
+    ctx.lineTo(18, 7);
+    ctx.closePath();
+    ctx.fillStyle = 'red';
+    ctx.fill();
+    ctx.fillStyle = 'gray';
+    ctx.beginPath();
+    ctx.moveTo(-14, -10);
+    ctx.lineTo(-22, 0);
+    ctx.lineTo(-14, 10);
+    ctx.lineTo(-12, 0);
     ctx.closePath();
     ctx.fill();
-    
-    // Draw thrust flame when launched and using fuel
     if (rocket.launched && (keys['ArrowUp'] || keys['ArrowLeft'] || keys['ArrowRight']) && fuel > 0) {
       ctx.fillStyle = 'orange';
       ctx.beginPath();
-      ctx.moveTo(-10, -3);
-      ctx.lineTo(-18, 0);
-      ctx.lineTo(-10, 3);
+      ctx.moveTo(-18, -4);
+      ctx.lineTo(-28 - Math.random() * 6, 0);
+      ctx.lineTo(-18, 4);
       ctx.closePath();
       ctx.fill();
     }
-    
     ctx.restore();
   }
 }
@@ -349,23 +642,65 @@ function drawHUD() {
   ctx.fillText(`Score: ${score}`, 10, 40);
   ctx.fillText(`Rockets Used: ${rocketsUsed}`, 10, 60);
   
-  // Efficiency score
   const efficiency = rocketsUsed > 0 ? (score / (rocketsUsed * 100)).toFixed(2) : '0.00';
   ctx.fillText(`Efficiency: ${efficiency}`, 10, 80);
   
-  // Game instructions
+  if (rocket.launched && !rocket.exploded) {
+    if (rocket.hasControl) {
+      const controlLeft = Math.max(0, rocket.maxControlTime - rocket.controlTime);
+      ctx.fillStyle = 'yellow';
+      ctx.fillText(`Control: ${Math.ceil(controlLeft / 60)}s`, 10, 100);
+    } else {
+      ctx.fillStyle = 'red';
+      ctx.fillText(`AUTOPILOT`, 10, 100);
+    }
+  }
+  
+  ctx.fillStyle = 'white';
   ctx.font = '12px sans-serif';
   if (!rocket.launched) {
-    ctx.fillText('Celuj strzałkami, wystrzeliwuj: ↑, Wybuch: SPACJA', 10, 580);
+    ctx.fillText('Obroń niebo przed samolotami! Celuj strzałkami, wystrzeliwuj: ↑, Wybuch: SPACJA', 10, 780);
   } else {
-    ctx.fillText('Steruj: ← → ↑, Wybuch: SPACJA', 10, 580);
+    ctx.fillText('Steruj: ← → ↑, Wybuch: SPACJA (1s kontroli, potem autopilot)', 10, 780);
   }
+}
+
+function drawDebris() {
+  debris.forEach(piece => {
+    const alpha = Math.min(piece.life / 100, 1);
+    ctx.fillStyle = piece.color === 'red' ? `rgba(255, 0, 0, ${alpha})` : 
+                   piece.color === 'gray' ? `rgba(128, 128, 128, ${alpha})` : 
+                   `rgba(0, 0, 139, ${alpha})`;
+    ctx.fillRect(piece.x - piece.size/2, piece.y - piece.size/2, piece.size, piece.size);
+  });
+}
+
+function drawBombs() {
+  bombs.forEach(bomb => {
+    if (bomb.exploded) {
+      ctx.fillStyle = 'red';
+      ctx.fillRect(bomb.x - 8, bomb.y - 8, 16, 16);
+      ctx.fillStyle = 'orange';
+      ctx.fillRect(bomb.x - 4, bomb.y - 4, 8, 8);
+      ctx.fillStyle = 'yellow';
+      ctx.fillRect(bomb.x - 2, bomb.y - 2, 4, 4);
+    } else {
+      ctx.fillStyle = 'black';
+      ctx.fillRect(bomb.x, bomb.y, bomb.width, bomb.height);
+      
+      ctx.fillStyle = 'darkgray';
+      ctx.fillRect(bomb.x + 1, bomb.y + bomb.height - 2, bomb.width - 2, 2);
+    }
+  });
 }
 
 function draw() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   drawGround();
+  drawSmokeTrail();
   drawAirplanes();
+  drawBombs();
+  drawDebris();
   drawRocket();
   drawHUD();
 }
